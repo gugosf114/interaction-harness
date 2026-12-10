@@ -7,7 +7,7 @@ Accounts
   Type the google- and mail-unread commands as written, with no deb in front.
 
 Unread
-  mail-unread all            one line per account: "ADDRESS: 98 unread in the inbox (7348 messages in the inbox)"
+  mail-unread all            one line per account: "ADDRESS: 98 unread in the inbox (7348 messages)"
                              An account with no sign-in says "not connected for mail".
   mail-unread all 3          the same, and under each count the newest 3 unread: id | date | from | subject
   mail-unread NAME 5         one account. It marks nothing as read.
@@ -23,22 +23,13 @@ Read
 Send a reply
   google-mail NAME send MESSAGE_ID /FULL/PATH/body.txt
       This sends a real email at once from that account, as a reply inside that thread.
-      There is no draft step. To, Subject and threading come from the message being answered.
+      To, Subject and threading come from the message being answered.
       The sender name is "George Abrahamyants". Prints one JSON object: sent_id, threadId, to, subject.
 
-Drafts, new mail and filing (every account, bakery too). Each prints one JSON object per line.
-  google-mail NAME draft TO 'SUBJECT' /FULL/PATH/body.txt [/FULL/PATH/file ...]   a new draft; nothing is sent
-  google-mail NAME draft-reply MESSAGE_ID /FULL/PATH/body.txt [/FULL/PATH/file ...]   a draft reply inside that thread
-  google-mail NAME drafts [N]                  the newest N drafts (20): draft_id, to, subject, date
-  google-mail NAME draft-show DRAFT_ID         its to, subject and text
-  google-mail NAME draft-edit DRAFT_ID /FULL/PATH/body.txt   a new body; to, subject and thread stay; attachments are dropped
-  google-mail NAME draft-send DRAFT_ID         sends that draft, a real email at once
-  google-mail NAME draft-delete DRAFT_ID ...   removes drafts
-  google-mail NAME new TO 'SUBJECT' /FULL/PATH/body.txt [/FULL/PATH/file ...]     a brand-new email, sent at once
-  google-mail NAME attachments MESSAGE_ID /FULL/PATH/folder     saves that message's attached files there
-  google-mail NAME archive|trash|untrash|star|unstar|markunread ID ...
-  George reads a draft in Gmail's Drafts folder and taps Send himself, or says send and draft-send does it.
-  Not built: forward, labels of his own, filters, signatures, deleting for good.
+Drafts and new mail, any account. Usage: google-mail NAME
+  draft TO 'SUBJECT' BODY_FILE | draft-reply MESSAGE_ID BODY_FILE | drafts
+  draft-show|draft-edit|draft-send|draft-delete ID | new TO 'SUBJECT' BODY_FILE sends at once
+  attachments MESSAGE_ID FOLDER | archive|trash|star ID
 
 Bakery: info@mybakingcreations.com reads with a service key, through its own reader
   deb python3 /root/.gmail/mail.py test                 the address, the total, the three newest sent
@@ -48,7 +39,6 @@ Bakery: info@mybakingcreations.com reads with a service key, through its own rea
   The google-mail lines work for bakery too.
   deb /root/.gmail/idraft.py MSG_ID TO_ADDRESS /FULL/PATH/body.txt     makes a draft reply in that thread
   deb /root/.gmail/isend.py MSG_ID TO_ADDRESS /FULL/PATH/body.txt      sends a real reply at once
-  deb python3 /root/.gmail/bsend.py MSG_ID /FULL/PATH/body.txt         the same from Berkeley. All three: listed, not run.
   Every 30 minutes timer 7730 runs /root/.gmail/mailcheck.sh: new bakery mail, voicemail and AI-call notes are texted to Yana.
 
 Connect an account, or add calendar and drive to one
