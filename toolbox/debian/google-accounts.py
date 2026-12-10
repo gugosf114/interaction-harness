@@ -44,7 +44,14 @@ USAGE = {
     'accounts': 'usage: google-accounts',
     'signin': 'usage: google-signin [--print] [--wait SECONDS] [NAME ...]',
     'unread': 'usage: mail-unread NAME|all [N]',
-    'mail': 'usage: google-mail NAME test | list N [QUERY] | thread THREAD_ID | unread [N] | markread ID ... | send MESSAGE_ID /FULL/PATH/body.txt',
+    'mail': 'usage: google-mail NAME test | list N [QUERY] | thread THREAD_ID | unread [N] | markread ID ... | send MESSAGE_ID /FULL/PATH/body.txt\n'
+            "       google-mail NAME new TO 'SUBJECT' /FULL/PATH/body.txt [/FULL/PATH/attachment ...]     sends a new email at once\n"
+            "       google-mail NAME draft TO 'SUBJECT' /FULL/PATH/body.txt [/FULL/PATH/attachment ...]   a new draft, nothing is sent\n"
+            '       google-mail NAME draft-reply MESSAGE_ID /FULL/PATH/body.txt [/FULL/PATH/attachment ...]\n'
+            '       google-mail NAME drafts [N] | draft-show DRAFT_ID | draft-edit DRAFT_ID /FULL/PATH/body.txt\n'
+            '       google-mail NAME draft-send DRAFT_ID | draft-delete DRAFT_ID ...\n'
+            '       google-mail NAME attachments MESSAGE_ID /FULL/PATH/folder\n'
+            '       google-mail NAME archive|trash|untrash|star|unstar|markunread ID ...',
     'calendar': "usage: google-calendar NAME|all today|tomorrow|YYYY-MM-DD\n"
                 "       google-calendar NAME list [DAYS] | read EVENT_ID | create 'TITLE' 'YYYY-MM-DD HH:MM' 'YYYY-MM-DD HH:MM' ['PLACE']",
     'drive': "usage: google-drive NAME list [N] ['WORDS'] | read FILE_ID [/FULL/PATH/out] | create /FULL/PATH/file ['TITLE']",
@@ -120,8 +127,8 @@ def not_allowed(name, kind):
     return f'{name}: {kind} is not allowed yet. George taps Allow on the Google page that opens with: google-signin {name}'
 
 
-def service(registry, name, kind):
-    """An API client for one account, or Stop with a plain sentence."""
+def service(registry, name, kind, write=False):
+    """An API client for one account, or Stop with a plain sentence. write asks a service key for gmail.modify."""
     path = token_for(registry, name, kind)
     if not path and not (kind == 'mail' and entry(registry, name).get('service_key')):
         raise Stop(not_allowed(name, kind))
@@ -136,7 +143,8 @@ def service(registry, name, kind):
     else:
         from google.oauth2 import service_account
         credentials = service_account.Credentials.from_service_account_file(
-            entry(registry, name)['service_key'], scopes=[AUTH + 'gmail.readonly'], subject=entry(registry, name)['address'])
+            entry(registry, name)['service_key'], scopes=[AUTH + ('gmail.modify' if write else 'gmail.readonly')],
+            subject=entry(registry, name)['address'])
     return build(*API[kind], credentials=credentials, cache_discovery=False)
 
 
@@ -200,8 +208,156 @@ def cmd_unread(registry, args):
     return status
 
 
+SENDER = 'George Abrahamyants'
+LABEL_MOVES = {'archive': ([], ['INBOX']), 'trash': None, 'untrash': None, 'star': (['STARRED'], []),
+               'unstar': ([], ['STARRED']), 'markunread': (['UNREAD'], [])}
+DRAFT_VERBS = ('new', 'draft', 'draft-reply', 'drafts', 'draft-show', 'draft-edit', 'draft-send', 'draft-delete', 'attachments')
+
+
+def build_message(sender, to, subject, body, files=(), reply=None):
+    """One email as the API wants it: {'raw': ...} and, for a reply, the thread it belongs to.
+    reply is the header dict of the message being answered, with its threadId."""
+    import base64
+    import mimetypes
+    from email.message import EmailMessage
+    message = EmailMessage()
+    message['To'], message['From'], message['Subject'] = to, sender, subject
+    if reply:
+        message['In-Reply-To'] = reply.get('message-id', '')
+        message['References'] = (reply.get('references', '') + ' ' + reply.get('message-id', '')).strip()
+    message.set_content(body, cte='quoted-printable')
+    for path in files:
+        kind = (mimetypes.guess_type(str(path))[0] or 'application/octet-stream').split('/')
+        message.add_attachment(Path(path).read_bytes(), maintype=kind[0], subtype=kind[1], filename=Path(path).name)
+    made = {'raw': base64.urlsafe_b64encode(message.as_bytes()).decode()}
+    if reply and reply.get('threadId'):
+        made['threadId'] = reply['threadId']
+    return made
+
+
+def reply_subject(subject):
+    return subject if subject.lower().startswith('re:') else 'Re: ' + subject
+
+
+def message_head(gmail, message_id):
+    found = gmail.users().messages().get(userId='me', id=message_id, format='metadata',
+                                         metadataHeaders=['From', 'To', 'Subject', 'Message-ID', 'References']).execute()
+    head = {h['name'].lower(): h['value'] for h in found['payload'].get('headers', [])}
+    head['threadId'] = found['threadId']
+    return head
+
+
+def plain_text(payload):
+    import base64
+    if payload.get('mimeType') == 'text/plain' and payload.get('body', {}).get('data'):
+        return base64.urlsafe_b64decode(payload['body']['data']).decode('utf-8', 'replace')
+    for part in payload.get('parts') or []:
+        text = plain_text(part)
+        if text:
+            return text
+    return ''
+
+
+def existing_files(paths):
+    for path in paths:
+        if not Path(path).is_file():
+            raise Stop(f'No file is at {path}.', 2)
+    return list(paths)
+
+
+def mail_write(registry, name, verb, rest):
+    """The verbs that make, change, send or file mail. Each prints one JSON object per line."""
+    count = {'new': len(rest) >= 3, 'draft': len(rest) >= 3, 'draft-reply': len(rest) >= 2, 'drafts': len(rest) <= 1,
+             'draft-show': len(rest) == 1, 'draft-edit': len(rest) == 2, 'draft-send': len(rest) == 1,
+             'draft-delete': len(rest) >= 1, 'attachments': len(rest) == 2}.get(verb, len(rest) >= 1)
+    if not count or (verb == 'drafts' and rest and not rest[0].isdigit()):
+        raise Stop(USAGE['mail'], 2)
+    sender = f"{SENDER} <{entry(registry, name)['address']}>"
+    path = token_for(registry, name, 'mail')
+    if path and AUTH + 'gmail.modify' not in token_scopes(path) and 'https://mail.google.com/' not in token_scopes(path):
+        raise Stop(f'{name}: this sign-in reads mail only. George taps Allow again with: google-signin {name}')
+    if verb in ('new', 'draft', 'draft-reply', 'draft-edit'):
+        body_file = rest[2] if verb in ('new', 'draft') else rest[1]
+        files = existing_files([body_file] + rest[(3 if verb in ('new', 'draft') else 2):])[1:] if verb != 'draft-edit' else []
+        if verb == 'draft-edit':
+            existing_files([body_file])
+        body = Path(body_file).read_text(encoding='utf-8')
+    gmail = service(registry, name, 'mail', write=True)
+    users = gmail.users()
+    show = lambda **fields: print(json.dumps(fields, ensure_ascii=False))
+    if verb in ('new', 'draft'):
+        made = build_message(sender, rest[0], rest[1], body, files)
+        if verb == 'new':
+            sent = users.messages().send(userId='me', body=made).execute()
+            show(sent_id=sent['id'], threadId=sent['threadId'], to=rest[0], subject=rest[1])
+        else:
+            draft = users.drafts().create(userId='me', body={'message': made}).execute()
+            show(draft_id=draft['id'], to=rest[0], subject=rest[1], sent=False)
+    elif verb == 'draft-reply':
+        head = message_head(gmail, rest[0])
+        made = build_message(sender, head.get('from', ''), reply_subject(head.get('subject', '')), body, files, reply=head)
+        draft = users.drafts().create(userId='me', body={'message': made}).execute()
+        show(draft_id=draft['id'], threadId=head['threadId'], to=head.get('from', ''), subject=reply_subject(head.get('subject', '')), sent=False)
+    elif verb == 'drafts':
+        found = users.drafts().list(userId='me', maxResults=min(int(rest[0]) if rest else 20, 100)).execute().get('drafts', [])
+        for item in found:
+            draft = users.drafts().get(userId='me', id=item['id'], format='metadata').execute()
+            head = {h['name'].lower(): h['value'] for h in draft['message']['payload'].get('headers', [])}
+            show(draft_id=item['id'], to=head.get('to', ''), subject=head.get('subject', ''), date=head.get('date', ''))
+        if not found:
+            print(f'{name}: no drafts.')
+    elif verb in ('draft-show', 'draft-edit'):
+        draft = users.drafts().get(userId='me', id=rest[0], format='full').execute()
+        head = {h['name'].lower(): h['value'] for h in draft['message']['payload'].get('headers', [])}
+        if verb == 'draft-show':
+            show(draft_id=rest[0], threadId=draft['message'].get('threadId'), to=head.get('to', ''), subject=head.get('subject', ''),
+                 text=plain_text(draft['message']['payload']))
+        else:
+            reply = dict(head, threadId=draft['message'].get('threadId')) if head.get('in-reply-to') else None
+            if reply:
+                reply['message-id'], reply['references'] = head.get('in-reply-to', ''), ''
+                reply['references'] = ' '.join(head.get('references', '').split()[:-1])
+            made = build_message(sender, head.get('to', ''), head.get('subject', ''), body, reply=reply)
+            users.drafts().update(userId='me', id=rest[0], body={'message': made}).execute()
+            show(draft_id=rest[0], to=head.get('to', ''), subject=head.get('subject', ''), changed=True, sent=False)
+    elif verb == 'draft-send':
+        sent = users.drafts().send(userId='me', body={'id': rest[0]}).execute()
+        show(sent_id=sent['id'], threadId=sent.get('threadId'), draft_id=rest[0])
+    elif verb == 'draft-delete':
+        for draft_id in rest:
+            users.drafts().delete(userId='me', id=draft_id).execute()
+            show(draft_id=draft_id, deleted=True)
+    elif verb == 'attachments':
+        import base64
+        folder = Path(rest[1])
+        folder.mkdir(parents=True, exist_ok=True)
+        message = users.messages().get(userId='me', id=rest[0], format='full').execute()
+        parts, saved = [message['payload']], 0
+        while parts:
+            part = parts.pop()
+            parts.extend(part.get('parts') or [])
+            if part.get('filename') and part.get('body', {}).get('attachmentId'):
+                data = users.messages().attachments().get(userId='me', messageId=rest[0], id=part['body']['attachmentId']).execute()
+                target = folder / Path(part['filename']).name
+                target.write_bytes(base64.urlsafe_b64decode(data['data']))
+                show(saved=str(target), bytes=target.stat().st_size); saved += 1
+        if not saved:
+            print(f'{name}: that message has no attachment.')
+    else:
+        for message_id in rest:
+            if verb in ('trash', 'untrash'):
+                getattr(users.messages(), verb)(userId='me', id=message_id).execute()
+            else:
+                add, remove = LABEL_MOVES[verb]
+                users.messages().modify(userId='me', id=message_id, body={'addLabelIds': add, 'removeLabelIds': remove}).execute()
+            show(id=message_id, done=verb)
+    return 0
+
+
 def cmd_mail(registry, args):
     verbs = ('test', 'list', 'thread', 'unread', 'markread', 'send')
+    if len(args) >= 2 and (args[1] in DRAFT_VERBS or args[1] in LABEL_MOVES):
+        return mail_write(registry, args[0], args[1], args[2:])
     if len(args) < 2 or args[1] not in verbs or (args[1] == 'send' and len(args) != 4):
         raise Stop(USAGE['mail'], 2)
     name = args[0]

@@ -1,5 +1,7 @@
 """The Google account commands: the account list, what each sign-in allows, the day window, the calendar
 merge, the consent link and the sign-in bookkeeping. No test reaches Google."""
+import contextlib
+import io
 import datetime
 import importlib.util
 import json
@@ -262,6 +264,96 @@ class DriveAndSignInTests(unittest.TestCase):
             (ok, line), path = self.finish(folder, MAIL + CALENDAR + DRIVE, refresh=None)
             self.assertFalse(ok)
             self.assertFalse(path.exists())
+
+
+class FakeDrafts:
+    """Records what the mail verbs ask Gmail to do."""
+    def __init__(self):
+        self.calls = []
+
+    def users(self):
+        return self
+
+    def drafts(self):
+        return self
+
+    def messages(self):
+        return self
+
+    def create(self, **options):
+        self.calls.append(('create', options))
+        return FakeCall({'id': 'd1'})
+
+    def send(self, **options):
+        self.calls.append(('send', options))
+        return FakeCall({'id': 'm9', 'threadId': 't9'})
+
+    def modify(self, **options):
+        self.calls.append(('modify', options))
+        return FakeCall({})
+
+
+class MailWriteTests(unittest.TestCase):
+    def read(self, made):
+        import base64
+        import email
+        return email.message_from_bytes(base64.urlsafe_b64decode(made['raw']))
+
+    def test_a_new_message_holds_to_from_subject_body_and_its_attachment(self):
+        with tempfile.TemporaryDirectory() as folder:
+            note = Path(folder) / 'note.txt'
+            note.write_text('attached words', encoding='utf-8')
+            made = ga.build_message('George <g@example.com>', 'a@example.com', 'Hello there', 'The body.\n', [note])
+        message = self.read(made)
+        self.assertEqual((message['To'], message['From'], message['Subject']), ('a@example.com', 'George <g@example.com>', 'Hello there'))
+        self.assertNotIn('threadId', made)
+        parts = list(message.walk())
+        self.assertIn('The body.', parts[1].get_payload(decode=True).decode())
+        self.assertEqual(parts[2].get_filename(), 'note.txt')
+
+    def test_a_reply_stays_in_its_thread_and_names_the_message_it_answers(self):
+        head = {'message-id': '<m2@x>', 'references': '<m1@x>', 'threadId': 't7'}
+        made = ga.build_message('G <g@example.com>', 'a@example.com', ga.reply_subject('Plans'), 'Yes.', reply=head)
+        message = self.read(made)
+        self.assertEqual(made['threadId'], 't7')
+        self.assertEqual((message['Subject'], message['In-Reply-To'], message['References']), ('Re: Plans', '<m2@x>', '<m1@x> <m2@x>'))
+        self.assertEqual(ga.reply_subject('RE: Plans'), 'RE: Plans')
+
+    def test_draft_makes_a_draft_and_sends_nothing_and_new_sends(self):
+        with tempfile.TemporaryDirectory() as folder:
+            registry = make_registry(folder, {'accounts/home.json': MAIL})
+            body = Path(folder) / 'body.txt'
+            body.write_text('Hi.', encoding='utf-8')
+            fake, real = FakeDrafts(), ga.service
+            ga.service = lambda *a, **k: fake
+            try:
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(ga.cmd_mail(registry, ['home', 'draft', 'a@example.com', 'Subject', str(body)]), 0)
+                    self.assertEqual([call[0] for call in fake.calls], ['create'])
+                    self.assertEqual(ga.cmd_mail(registry, ['home', 'new', 'a@example.com', 'Subject', str(body)]), 0)
+                    self.assertEqual(ga.cmd_mail(registry, ['home', 'archive', 'm1']), 0)
+            finally:
+                ga.service = real
+            lines = [json.loads(line) for line in out.getvalue().splitlines()]
+            self.assertEqual(lines[0], {'draft_id': 'd1', 'to': 'a@example.com', 'subject': 'Subject', 'sent': False})
+            self.assertEqual(lines[1]['sent_id'], 'm9')
+            self.assertEqual(fake.calls[2], ('modify', {'userId': 'me', 'id': 'm1', 'body': {'addLabelIds': [], 'removeLabelIds': ['INBOX']}}))
+
+    def test_wrong_use_of_a_draft_verb_and_a_missing_file_exit_two(self):
+        with tempfile.TemporaryDirectory() as folder:
+            registry = make_registry(folder, {'accounts/home.json': MAIL})
+            for args in (['home', 'draft', 'a@example.com'], ['home', 'draft-send'], ['home', 'drafts', 'many'],
+                         ['home', 'draft', 'a@example.com', 'S', str(Path(folder) / 'absent.txt')]):
+                with self.assertRaises(ga.Stop) as caught:
+                    ga.cmd_mail(registry, args)
+                self.assertEqual(caught.exception.code, 2)
+
+    def test_a_read_only_sign_in_is_told_to_sign_in_again(self):
+        with tempfile.TemporaryDirectory() as folder:
+            registry = make_registry(folder, {'accounts/home.json': [ga.AUTH + 'gmail.readonly']})
+            with self.assertRaises(ga.Stop) as caught:
+                ga.cmd_mail(registry, ['home', 'drafts'])
+            self.assertIn('google-signin home', str(caught.exception))
 
 
 if __name__ == '__main__':

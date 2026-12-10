@@ -5,7 +5,7 @@ the command here that does the same job, or the plain fact that nothing does. Ch
 
 Has an equal here
   Gmail connector            google-mail NAME ..., mail-unread            `card mail`
-                             The connector makes drafts. google-mail sends at once; it has no draft step.
+                             Both make drafts: google-mail NAME draft | draft-reply | drafts | draft-send. send and new go out at once.
                              A bakery draft: deb /root/.gmail/idraft.py MSG_ID TO /FULL/PATH/body.txt (listed, not run).
   Google Calendar connector  google-calendar NAME ...                     `card calendar`
                              No update, delete or reply-to-invite here. Read and create only.

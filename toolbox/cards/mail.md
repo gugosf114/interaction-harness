@@ -26,6 +26,20 @@ Send a reply
       There is no draft step. To, Subject and threading come from the message being answered.
       The sender name is "George Abrahamyants". Prints one JSON object: sent_id, threadId, to, subject.
 
+Drafts, new mail and filing (every account, bakery too). Each prints one JSON object per line.
+  google-mail NAME draft TO 'SUBJECT' /FULL/PATH/body.txt [/FULL/PATH/file ...]   a new draft; nothing is sent
+  google-mail NAME draft-reply MESSAGE_ID /FULL/PATH/body.txt [/FULL/PATH/file ...]   a draft reply inside that thread
+  google-mail NAME drafts [N]                  the newest N drafts (20): draft_id, to, subject, date
+  google-mail NAME draft-show DRAFT_ID         its to, subject and text
+  google-mail NAME draft-edit DRAFT_ID /FULL/PATH/body.txt   a new body; to, subject and thread stay; attachments are dropped
+  google-mail NAME draft-send DRAFT_ID         sends that draft, a real email at once
+  google-mail NAME draft-delete DRAFT_ID ...   removes drafts
+  google-mail NAME new TO 'SUBJECT' /FULL/PATH/body.txt [/FULL/PATH/file ...]     a brand-new email, sent at once
+  google-mail NAME attachments MESSAGE_ID /FULL/PATH/folder     saves that message's attached files there
+  google-mail NAME archive|trash|untrash|star|unstar|markunread ID ...
+  George reads a draft in Gmail's Drafts folder and taps Send himself, or says send and draft-send does it.
+  Not built: forward, labels of his own, filters, signatures, deleting for good.
+
 Bakery: info@mybakingcreations.com reads with a service key, through its own reader
   deb python3 /root/.gmail/mail.py test                 the address, the total, the three newest sent
   deb python3 /root/.gmail/mail.py inbound 5            newest mail from customers, JSON per line
